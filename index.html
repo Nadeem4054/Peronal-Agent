@@ -421,17 +421,23 @@ const WEBHOOK_URL = "https://nadeem599.app.n8n.cloud/webhook/3d78b5c5-aad1-4e98-
 
           console.log('Webhook response status:', res.status, 'headers:', Object.fromEntries(res.headers.entries()));
 
+          // Read response as text first so we can safely inspect malformed responses
+          const raw = await res.text();
+          console.log('Webhook raw body:', raw);
+
           let reply = '';
-          if (res.status === 204) {
+          if (res.status === 204 || raw.trim() === '') {
             reply = '⚠️ Webhook returned 204 No Content — the workflow did not return a reply. Check n8n workflow output.';
           } else {
-            const ct = res.headers.get('content-type') || '';
-            if (ct.includes('application/json')) {
-              const data = await res.json();
+            // Try to parse JSON, but handle malformed JSON gracefully
+            try {
+              const data = JSON.parse(raw);
               reply = data.output || data.text || data.message || JSON.stringify(data);
-            } else {
-              const text = await res.text();
-              reply = text || `Received status ${res.status}`;
+            } catch (e) {
+              console.warn('Failed to parse JSON from webhook response:', e);
+              // If parsing failed, show a helpful message and include a shortened raw body for debugging
+              const preview = raw.length > 800 ? raw.slice(0, 800) + '... (truncated)' : raw;
+              reply = `⚠️ Webhook returned invalid JSON. Raw response preview:\n${preview}`;
             }
           }
 
