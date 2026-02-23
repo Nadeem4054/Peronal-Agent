@@ -413,40 +413,98 @@ const WEBHOOK_URL = "https://nadeem599.app.n8n.cloud/webhook/3d78b5c5-aad1-4e98-
       showTyping();
 
       try {
-          const res = await fetch(WEBHOOK_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chatInput: text, sessionId: "nadeem-ui" })
-          });
+        const res = await fetch(WEBHOOK_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatInput: text, sessionId: "nadeem-ui" })
+        });
 
-          console.log('Webhook response status:', res.status, 'headers:', Object.fromEntries(res.headers.entries()));
+        console.log('Webhook response status:', res.status, 'headers:', Object.fromEntries(res.headers.entries()));
 
-          // Read response as text first so we can safely inspect malformed responses
-          const raw = await res.text();
-          console.log('Webhook raw body:', raw);
-
-          let reply = '';
-          if (res.status === 204 || raw.trim() === '') {
-            reply = '⚠️ Webhook returned 204 No Content — the workflow did not return a reply. Check n8n workflow output.';
-          } else {
-            // Try to parse JSON, but handle malformed JSON gracefully
-            try {
-              const data = JSON.parse(raw);
-              reply = data.output || data.text || data.message || JSON.stringify(data);
-            } catch (e) {
-              console.warn('Failed to parse JSON from webhook response:', e);
-              // If parsing failed, show a helpful message and include a shortened raw body for debugging
-              const preview = raw.length > 800 ? raw.slice(0, 800) + '... (truncated)' : raw;
-              reply = `⚠️ Webhook returned invalid JSON. Raw response preview:\n${preview}`;
-            }
+        // Stream-aware collector: handles concatenated JSON objects / NDJSON-like responses
+        async function streamCollectItems(response) {
+          if (!response.body) {
+            const raw = await response.text();
+            return { raw, items: [] };
           }
 
-          removeTyping();
-          addMessage(reply, "ai");
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          const items = [];
+
+          // Extract complete top-level JSON objects from buffer by tracking braces
+          function consumeObjectsFromBuffer(buf) {
+            const objects = [];
+            let i = 0, start = -1, depth = 0, inString = false, escape = false;
+            while (i < buf.length) {
+              const ch = buf[i];
+              if (escape) { escape = false; }
+              else if (ch === '\\') { escape = true; }
+              else if (ch === '"') { inString = !inString; }
+              else if (!inString) {
+                if (ch === '{') { if (depth === 0) start = i; depth++; }
+                else if (ch === '}') { depth--; if (depth === 0 && start !== -1) { objects.push({ start, end: i + 1 }); start = -1; } }
+              }
+              i++;
+            }
+            if (objects.length === 0) return { objects: [], rest: buf };
+            const out = objects.map(o => buf.slice(o.start, o.end));
+            const rest = buf.slice(objects[objects.length - 1].end);
+            return { objects: out, rest };
+          }
+
+          while (true) {
+            const { value, done } = await reader.read();
+            buffer += value ? decoder.decode(value, { stream: !done }) : '';
+
+            const { objects, rest } = consumeObjectsFromBuffer(buffer);
+            buffer = rest;
+
+            for (const objStr of objects) {
+              try {
+                const parsed = JSON.parse(objStr);
+                if (parsed && parsed.type === 'item' && parsed.content) items.push(parsed.content);
+              } catch (e) {
+                console.warn('Failed to parse object from stream:', e);
+              }
+            }
+
+            if (done) break;
+          }
+
+          return { raw: buffer, items };
+        }
+
+        let reply = '';
+        try {
+          const { raw, items } = await streamCollectItems(res);
+          console.log('Webhook raw (post-stream) preview:', raw.slice(0, 1000));
+
+          if (items.length > 0) {
+            reply = items.map(it => (typeof it === 'string' ? it : JSON.stringify(it))).join('');
+          } else if (res.status === 204 || (raw || '').trim() === '') {
+            reply = '⚠️ Webhook returned 204 No Content — the workflow did not return a reply. Check n8n workflow output.';
+          } else {
+            try {
+              const parsed = raw ? JSON.parse(raw) : null;
+              reply = parsed ? (parsed.output || parsed.text || parsed.message || JSON.stringify(parsed)) : `Received status ${res.status}`;
+            } catch (e) {
+              const preview = raw.length > 800 ? raw.slice(0, 800) + '... (truncated)' : raw;
+              reply = `⚠️ Webhook returned invalid JSON/unknown format. Raw response preview:\n${preview}`;
+            }
+          }
+        } catch (err) {
+          console.error('Error while streaming/collecting webhook response:', err);
+          reply = '⚠️ Error processing streaming response. See console for details.';
+        }
+
+        removeTyping();
+        addMessage(reply, "ai");
       } catch (err) {
         removeTyping();
-          console.error('Fetch error:', err);
-          addMessage("⚠️ Connection error. n8n webhook check karo! See console for details.", "ai");
+        console.error('Fetch error:', err);
+        addMessage("⚠️ Connection error. n8n webhook check karo! See console for details.", "ai");
       }
     }
 
