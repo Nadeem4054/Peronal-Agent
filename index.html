@@ -413,18 +413,34 @@ const WEBHOOK_URL = "https://nadeem599.app.n8n.cloud/webhook/3d78b5c5-aad1-4e98-
       showTyping();
 
       try {
-        const res = await fetch(WEBHOOK_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chatInput: text, sessionId: "nadeem-ui" })
-        });
-        const data = await res.json();
-        removeTyping();
-        const reply = data.output || data.text || data.message || JSON.stringify(data);
-        addMessage(reply, "ai");
+          const res = await fetch(WEBHOOK_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chatInput: text, sessionId: "nadeem-ui" })
+          });
+
+          console.log('Webhook response status:', res.status, 'headers:', Object.fromEntries(res.headers.entries()));
+
+          let reply = '';
+          if (res.status === 204) {
+            reply = '⚠️ Webhook returned 204 No Content — the workflow did not return a reply. Check n8n workflow output.';
+          } else {
+            const ct = res.headers.get('content-type') || '';
+            if (ct.includes('application/json')) {
+              const data = await res.json();
+              reply = data.output || data.text || data.message || JSON.stringify(data);
+            } else {
+              const text = await res.text();
+              reply = text || `Received status ${res.status}`;
+            }
+          }
+
+          removeTyping();
+          addMessage(reply, "ai");
       } catch (err) {
         removeTyping();
-        addMessage("⚠️ Connection error. n8n webhook check karo!", "ai");
+          console.error('Fetch error:', err);
+          addMessage("⚠️ Connection error. n8n webhook check karo! See console for details.", "ai");
       }
     }
 
